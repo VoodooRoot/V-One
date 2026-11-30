@@ -166,7 +166,8 @@ def test_control_room_script_matches_current_console_dom_contract() -> None:
     )
     html = (ROOT / "voodoo_product" / "static" / "index.html").read_text(encoding="utf-8")
 
-    assert "api('/control-room')" in javascript
+    assert "async function controlRoom()" in javascript
+    assert "api('/control-room',{cache:'no-store'})" in javascript
     assert "$('plans-table').addEventListener('click'" in javascript
     assert "await loadPlans()" in javascript
     assert 'id="plans-table"' in html

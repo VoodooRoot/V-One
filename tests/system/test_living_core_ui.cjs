@@ -67,7 +67,9 @@ function stage(name){
   }
   return stages.get(name);
 }
+const resumeEvents=new Map();
 const document={
+  addEventListener:(name,fn)=>resumeEvents.set(name,fn),
   getElementById:element,
   querySelectorAll(selector){return selector==='.view'?['view-overview','view-casebook'].map(element):[]},
   querySelector(selector){
@@ -77,6 +79,7 @@ const document={
 };
 const sample={
   overview:{environment:'staging',trust_state:'HEALTHY',emergency_stop:false,receipt_integrity:{valid:true},audit_integrity:{valid:true}},
+  runtime_health:[{name:'API',status:'HEALTHY'},{name:'Database',status:'HEALTHY'}],
   plans:{pending_approvals:1,items:[{request_id:'cr_12345',title:'<Deploy candidate>',status:'REVIEW_REQUIRED',risk:'R1',environment:'staging'}]},
   runs:{active_count:1,queue_depth:2,completed_count:4,failed_count:0,recent:[{id:'ex_12345',title:'<run>',status:'RUNNING',environment:'staging',adapter:'echo'}]},
   verifier_center:{canonical_result_count:0,recent_checks:[{source:'LEGACY_RECEIPT',execution_id:'ex_12345',verification_status:'UNKNOWN'}]},
@@ -85,7 +88,9 @@ const sample={
     {kind:'APPROVAL',title:'Review recorded',status:'OBSERVED',source:'AUDIT',timestamp:'2026-11-23T18:00:00Z'}
   ],
 };
-let backendFails=false,snapshot=sample,nextResponse=null,overviewCalls=0;
+let backendFails=false,backendDenied=false,snapshot=sample,nextResponse=null,overviewCalls=0;
+let headerNow=100000,timerId=0;
+const headerTimers=new Map();
 const response=body=>({ok:true,status:200,json:async()=>body});
 function deferOverview(){
   let resolve,reject;
@@ -95,13 +100,16 @@ function deferOverview(){
 }
 const storage=new Map();
 const context=vm.createContext({
-  document,Date,setTimeout:()=>0,
+  document,addEventListener:(name,fn)=>resumeEvents.set(name,fn),Date:class extends Date{static now(){return headerNow}},
+  setTimeout:(callback,delay)=>{const id=++timerId;headerTimers.set(id,{callback,delay});return id},
+  clearTimeout:id=>headerTimers.delete(id),
   sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,String(value)),removeItem:key=>storage.delete(key)},
   fetch:async (url,options)=>{
     if(url==='/api/v1/control-room'){
       overviewCalls++;
       if(nextResponse){const pending=nextResponse;nextResponse=null;return pending}
       if(backendFails)throw new Error('projection unavailable');
+      if(backendDenied)return {ok:false,status:401,json:async()=>({detail:'denied'})};
       return response(snapshot);
     }
     if(url==='/api/v1/bootstrap/status')return response({required:false});
@@ -139,7 +147,7 @@ context.sample=sample;
   assert.doesNotMatch(element('lc-metrics-content').innerHTML,/98\.7%|142 ms|1,248|Agents|Latency|Throughput|Success rate/);
 
   context.idleProjection={
-    overview:sample.overview,
+    overview:sample.overview,runtime_health:sample.runtime_health,
     plans:{pending_approvals:0,items:[]},
     runs:{active_count:0,queue_depth:1,completed_count:0,failed_count:2,recent:[{id:'ex_failed',status:'FAILED'}]},
     verifier_center:{recent_checks:[]},evidence_timeline:[]
@@ -161,7 +169,7 @@ context.sample=sample;
   assert.equal(element('lc-focus-open').dataset.refresh,'runs');
   assert.match(element('lc-focus-summary').textContent,/2 neúspěšných/);
   context.noPending={
-    overview:sample.overview,plans:{pending_approvals:0,items:[]},
+    overview:sample.overview,runtime_health:sample.runtime_health,plans:{pending_approvals:0,items:[]},
     runs:{active_count:0,queue_depth:0,failed_count:0,recent:[]},
     verifier_center:{recent_checks:[]},evidence_timeline:[]
   };
@@ -201,10 +209,73 @@ context.sample=sample;
   await context.loadOverview();
   assert.equal(overviewCalls,before+1,'one native refresh, no duplicate projection fetch');
   assert.equal(element('lc-focus-state').textContent,'REVIEW_REQUIRED');
-  assert.equal(element('health-badge').textContent,'HEALTHY');
+  assert.equal(element('health-badge').textContent,'API: HEALTHY');
+  assert.equal(element('trust-badge').textContent,'Důvěra: HEALTHY');
   await context.loadView('casebook');
-  assert.equal(element('health-badge').textContent,'UNKNOWN','header must not imply freshness outside Overview');
+  assert.equal(element('health-badge').textContent,'API: HEALTHY','Casebook gets a fresh authenticated global observation');
+  assert.equal(element('trust-badge').textContent,'Důvěra: HEALTHY');
+  assert.equal(element('environment-badge').textContent,'STAGING');
+  // The optional global observation must never hold CASEBOOK navigation hostage.
+  const slowHeader=deferOverview();
+  assert.equal(await context.loadView('casebook'),true);
+  assert.equal(element('health-badge').textContent,'API: UNKNOWN');
+  slowHeader.resolve(sample);
+  for(let i=0;i<8;i++)await Promise.resolve();
+  assert.equal(element('health-badge').textContent,'API: HEALTHY');
+  const headerTimer=()=>vm.runInContext('headerExpiryTimer',context);
+  assert.match(element('header-observed-at').textContent,/Snímek /);
+  const oldExpiry=headerTimers.get(headerTimer()).callback;
+  snapshot={...sample,overview:{...sample.overview,audit_integrity:{valid:false}}};
+  await context.controlRoom();
+  assert.equal(element('health-badge').textContent,'API: HEALTHY');
+  assert.equal(element('trust-badge').textContent,'Důvěra: INCIDENT','liveness is not evidence integrity');
+  oldExpiry();
+  assert.equal(element('trust-badge').textContent,'Důvěra: INCIDENT','old expiry cannot clear new observation');
+  snapshot={...sample,overview:{...sample.overview,environment:'<untrusted>',receipt_integrity:{}},
+    runtime_health:[...sample.runtime_health,{name:'API',status:'HEALTHY'}]};
+  await context.controlRoom();
   assert.equal(element('environment-badge').textContent,'Nedostupné');
+  assert.equal(element('health-badge').textContent,'API: UNKNOWN');
+  assert.equal(element('trust-badge').textContent,'Důvěra: UNKNOWN');
+  snapshot={...sample,overview:{...sample.overview,emergency_stop:true,trust_state:'INCIDENT'},
+    runtime_health:[{name:'API',status:'EMERGENCY_STOP'},{name:'Database',status:'HEALTHY'}]};
+  await context.controlRoom();
+  assert.equal(element('health-badge').textContent,'API: EMERGENCY_STOP');
+  assert.equal(element('trust-badge').textContent,'Důvěra: INCIDENT');
+  for(const [stop,apiState,expectedTrust] of [[false,'EMERGENCY_STOP','UNKNOWN'],[true,'HEALTHY','INCIDENT']]){
+    snapshot={...sample,overview:{...sample.overview,emergency_stop:stop,trust_state:stop?'INCIDENT':'HEALTHY'},
+      runtime_health:[{name:'API',status:apiState},{name:'Database',status:'HEALTHY'}]};
+    await context.controlRoom();
+    assert.equal(element('health-badge').textContent,'API: UNKNOWN','contradictory stop observations are not positive proof');
+    assert.equal(element('trust-badge').textContent,'Důvěra: '+expectedTrust);
+    render(snapshot);
+    assert.doesNotMatch(element('overview-kpis').innerHTML,/HEALTHY/);
+    assert.notEqual(element('lc-focus-state').textContent,'REVIEW_REQUIRED');
+  }
+  snapshot=sample;
+  for(const event of ['visibilitychange','pageshow','focus']){
+    await context.controlRoom();
+    assert.equal(element('health-badge').textContent,'API: HEALTHY');
+    // Simulate suspended timers: wall-clock expiry, no scheduled callback.
+    headerNow+=60001;
+    assert.equal(typeof resumeEvents.get(event),'function');
+    resumeEvents.get(event)();
+    assert.equal(element('health-badge').textContent,'API: UNKNOWN');
+    assert.equal(element('trust-badge').textContent,'Důvěra: UNKNOWN');
+  }
+  await context.controlRoom();
+  const expiry=headerTimers.get(headerTimer());
+  assert.equal(expiry.delay,60000);
+  headerNow+=60000;expiry.callback();
+  assert.equal(element('health-badge').textContent,'API: UNKNOWN');
+  assert.equal(element('trust-badge').textContent,'Důvěra: UNKNOWN');
+  assert.equal(element('header-observed-at').textContent,'Bez čerstvého snímku');
+  const delayed=deferOverview(),delayedRead=context.controlRoom();
+  headerNow+=60000;delayed.resolve(sample);await delayedRead;
+  assert.equal(element('health-badge').textContent,'API: UNKNOWN','expired slow read never shows healthy');
+  await context.controlRoom();
+  backendDenied=true;await assert.rejects(context.controlRoom(),/denied/);backendDenied=false;
+  assert.equal(element('health-badge').textContent,'API: UNKNOWN','denied current read invalidates header');
   await context.loadView('overview');
   const old=deferOverview(),oldLoad=context.loadOverview();
   assert.equal(element('lc-focus-state').textContent,'UNKNOWN','refresh must immediately invalidate old focus');
@@ -212,14 +283,17 @@ context.sample=sample;
   await context.loadOverview();
   old.resolve(sample);await oldLoad;
   assert.equal(element('lc-focus-state').textContent,'NO_PENDING','late success cannot overwrite newer overview');
+  assert.equal(element('health-badge').textContent,'API: HEALTHY');
   const staleError=deferOverview(),errorLoad=context.loadOverview();
   await context.loadOverview();
   staleError.reject(new Error('old failure'));await errorLoad;
   assert.equal(element('lc-focus-state').textContent,'NO_PENDING','late failure cannot clear newer overview');
   const leaving=deferOverview(),leaveLoad=context.loadOverview();
   await context.loadView('casebook');
-  leaving.resolve(sample);await leaveLoad;
+  leaving.resolve({...sample,overview:{...sample.overview,environment:'production',trust_state:'INCIDENT'}});await leaveLoad;
   assert.equal(element('lc-focus-state').textContent,'UNKNOWN','late response must not repopulate hidden overview');
+  assert.equal(element('environment-badge').textContent,'STAGING');
+  assert.equal(element('trust-badge').textContent,'Důvěra: HEALTHY');
   await context.loadView('overview');
   assert.equal(element('lc-focus-state').textContent,'NO_PENDING');
   const other=deferOverview(),otherReader=context.controlRoom();
@@ -228,6 +302,8 @@ context.sample=sample;
   const logoutRace=deferOverview(),logoutLoad=context.loadOverview();
   await element('logout-button').listeners.click();
   logoutRace.resolve(sample);await logoutLoad;
+  assert.equal(element('health-badge').textContent,'API: UNKNOWN');
+  assert.equal(element('trust-badge').textContent,'Důvěra: UNKNOWN');
   assert.equal(element('lc-focus-state').textContent,'UNKNOWN');
   assert.doesNotMatch(element('risk-overview').innerHTML,/R0/);
   vm.runInContext("state.token='new-token'",context);
@@ -241,9 +317,10 @@ context.sample=sample;
   assert.match(element('lc-evidence-content').textContent,/Nedostupné/);
   assert.match(element('integrity-overview').textContent,/Nedostupné/);
   assert.match(element('risk-overview').textContent,/Nedostupné/);
-  assert.equal(element('health-badge').textContent,'UNKNOWN');
+  assert.equal(element('health-badge').textContent,'API: UNKNOWN');
   assert.equal(element('health-badge').className,'status UNKNOWN');
   assert.equal(element('environment-badge').textContent,'Nedostupné');
+  assert.equal(element('trust-badge').textContent,'Důvěra: UNKNOWN');
   assert.doesNotMatch(element('overview-kpis').innerHTML,/HEALTHY|PASS/);
   assert.equal(element('lc-focus-state').textContent,'UNKNOWN');
   assert.equal(element('lc-focus-open').disabled,true,'stale priority must not remain actionable');

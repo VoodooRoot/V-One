@@ -221,9 +221,13 @@ const reset=()=>{
   // Explicit stop click sends one request, blocks double click, readback only; no automatic retry.
   login();reset();await context.loadView('health');element('stop-reason').value='test stop';
   const pending=deferred();postDeferred=pending;const action=context.setStop(true);
+  assert.equal(element('health-badge').textContent,'API: UNKNOWN');
+  assert.equal(element('trust-badge').textContent,'Důvěra: UNKNOWN');
   buttonsDisabled();await context.setStop(true);assert.equal(postCalls.length,1);
   snapshot.overview.emergency_stop=true;snapshot.overview.trust_state='INCIDENT';snapshot.runtime_health[0].status='EMERGENCY_STOP';live.status='EMERGENCY_STOP';
   pending.resolve(response({}));await action;
+  assert.equal(element('health-badge').textContent,'API: EMERGENCY_STOP');
+  assert.equal(element('trust-badge').textContent,'Důvěra: INCIDENT');
   assert.equal(postCalls.length,1);assert.equal(element('clear-stop').disabled,false);
   assert.match(element('health-action-feedback').textContent,/Server potvrdil/);
   postError=true;element('stop-reason').value='test clear';await context.setStop(false);
@@ -493,6 +497,8 @@ const reset=()=>{
     window_limit:12,recent:[agentRow,verifiedRow]};
   snapshot.agent_participation=structuredClone(agents);
   await context.loadView('agents');
+  assert.equal(element('health-badge').textContent,'API: HEALTHY');
+  assert.equal(element('trust-badge').textContent,'Důvěra: HEALTHY');
   assert.match(element('agents-summary').textContent,/2 nedávných.*UNKNOWN/);
   assert.match(element('agents-rows').innerHTML,/&lt;runner-class&gt;/);
   assert.match(element('agents-rows').innerHTML,/&lt;read&gt;/);

@@ -13,7 +13,6 @@
     return a==='FAIL'||b==='FAIL'?'FAIL':a==='PASS'&&b==='PASS'?'PASS':'UNKNOWN';
   };
   const stopState=value=>value===true?'ACTIVE':value===false?'INACTIVE':'UNKNOWN';
-  const trustState=overview=>['HEALTHY','INCIDENT'].includes(overview.trust_state)?overview.trust_state:'UNKNOWN';
 
   function stateName(value){
     const candidate=String(value??'UNKNOWN').toUpperCase();
@@ -63,7 +62,7 @@
     }
   }
 
-  function renderFocus(overview,plans,runs,checks){
+  function renderFocus(overview,plans,runs,checks,trust){
     const pending=nonnegative(plans.pending_approvals);
     const active=nonnegative(runs.active_count);
     const queued=nonnegative(runs.queue_depth);
@@ -80,11 +79,11 @@
       setFocus('BLOCKED','Integrita evidence vyžaduje kontrolu',
         'Audit nebo receipt ledger hlásí neplatnou integritu. Nejde o ověření výsledku operace.',
         'Zdroj: Control Room / receipt_integrity + audit_integrity','evidence','Prověřit důkazy');
-    }else if(trustState(overview)==='INCIDENT'){
+    }else if(trust==='INCIDENT'){
       setFocus('BLOCKED','Systém hlásí incident',
         'Nejdříve prověř aktuální provozní stav.',
         'Zdroj: Control Room / trust_state','health','Otevřít Stav systému');
-    }else if(trustState(overview)!=='HEALTHY'||integrity!=='PASS'||overview.emergency_stop!==false){
+    }else if(trust!=='HEALTHY'||integrity!=='PASS'||overview.emergency_stop!==false){
       setFocus('UNKNOWN','Bezpečnostní stav není úplný',
         'Chybí potvrzení provozního stavu, integrity nebo nouzového zastavení. Prioritu nelze bezpečně určit.',
         'Zdroj: Control Room / neúplná projekce','health','Prověřit Stav systému');
@@ -131,16 +130,11 @@
     }
   }
 
-  function renderSystemSummary(overview,plans,runs,verifier){
-    const trust=trustState(overview),integrity=combinedIntegrity(overview);
-    const header=$('health-badge');
-    if(header){header.textContent=trust;header.className='status '+trust}
-    const environment=$('environment-badge');
-    if(environment)environment.textContent=typeof overview.environment==='string'&&overview.environment
-      ?overview.environment.toUpperCase():'Nedostupné';
+  function renderSystemSummary(overview,plans,runs,verifier,trust){
+    const integrity=combinedIntegrity(overview);
     const kpis=$('overview-kpis');
     if(kpis)kpis.innerHTML=[
-      ['Provozní stav',trust],['Aktivní běhy (výřez)',count(runs.active_count)],
+      ['Stav důvěry',trust],['Aktivní běhy (výřez)',count(runs.active_count)],
       ['Čekající schválení',count(plans.pending_approvals)],['Integrita evidence',integrity]
     ].map(([label,value])=>'<div class="kpi"><span>'+html(label)+'</span><strong>'+html(value)+'</strong></div>').join('');
     const risk=$('risk-overview');
@@ -225,9 +219,10 @@
     const eventList=$('lc-evidence-content');
     if(eventList)eventList.innerHTML=evidence.length?evidence.slice(0,4).map(item=>'<div class="lc-event"><span class="status '+stateName(item.status)+'">'+html(stateName(item.status))+'</span><div><strong>'+html(item.kind||'Záznam')+' · '+html(item.title||'Bez názvu')+'</strong><small>'+html(item.source||'Zdroj nedostupný')+' · '+html(item.timestamp||'Čas nedostupný')+'</small></div></div>').join(''):'<p class="lc-empty">Nedostupné · timeline neobsahuje záznamy.</p>';
 
-    renderFocus(overview,plans,runs,verifier.recent_checks);
+    const {trust}=window.projectedControlRoomStatus(data);
+    renderFocus(overview,plans,runs,verifier.recent_checks,trust);
 
-    renderSystemSummary(overview,plans,runs,verifier);
+    renderSystemSummary(overview,plans,runs,verifier,trust);
     const graph=$('orchestration-graph');
     if(graph)graph.innerHTML=typeof window.renderArchitectureFlow==='function'
       ?list(data.architecture?.flows).filter(flow=>Array.isArray(flow.nodes)).map(window.renderArchitectureFlow).join('')
@@ -235,7 +230,7 @@
 
   }
 
-  function renderUnavailable({loading=false,clearHeader=true}={}){
+  function renderUnavailable({loading=false}={}){
     setFocus('UNKNOWN',loading?'Načítám aktuální stav':'Projekce nedostupná',
       loading?'Čekám na novou autorizovanou projekci.':'Aktuální stav nebyl ověřen. Dříve zobrazená priorita není platná.',
       'Zdroj: Control Room / '+(loading?'načítání':'nedoručeno'),null,null);
@@ -248,13 +243,9 @@
     for(const id of ['lc-delivery-content','lc-approvals-content','lc-verification-content','lc-evidence-content','lc-metrics-content','risk-overview','integrity-overview','orchestration-graph']){
       const target=$(id);if(target)target.textContent=loading?'Načítám aktuální projekci…':'Nedostupné · aktuální projekce nebyla ověřena.';
     }
-    const health=$('health-badge');
-    if(clearHeader&&health){health.textContent='UNKNOWN';health.className='status UNKNOWN'}
-    const environment=$('environment-badge');
-    if(clearHeader&&environment)environment.textContent='Nedostupné';
     const kpis=$('overview-kpis');
     if(kpis)kpis.innerHTML=[
-      ['Provozní stav','Nedostupné'],['Aktivní běhy (výřez)','Nedostupné'],
+      ['Stav důvěry','Nedostupné'],['Aktivní běhy (výřez)','Nedostupné'],
       ['Čekající schválení','Nedostupné'],['Integrita evidence','UNKNOWN']
     ].map(([label,value])=>'<div class="kpi"><span>'+label+'</span><strong>'+value+'</strong></div>').join('');
     const observed=$('lc-observed-at');if(observed)observed.textContent=loading?'Načítám aktuální projekci…':'Projekce nedostupná';

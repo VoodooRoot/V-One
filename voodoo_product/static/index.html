@@ -64,9 +64,11 @@
         <p>Living Core · governed operations</p>
       </div>
       <div class="topbar-right">
-        <div class="context">
-          <span id="environment-badge">LOCAL</span>
-          <span id="health-badge">UNKNOWN</span>
+        <div class="context" title="Autorizovaný snímek Control Room při načtení, nikoli živý monitoring. Zneplatnění po 60 s; stáří se kontroluje i při návratu na stránku. Stav agentů a ověření operací jsou samostatné.">
+          <span id="environment-badge">Nedostupné</span>
+          <span id="health-badge" class="status UNKNOWN">API: UNKNOWN</span>
+          <span id="trust-badge" class="status UNKNOWN">Důvěra: UNKNOWN</span>
+          <small id="header-observed-at" class="muted">Bez čerstvého snímku</small>
         </div>
         <div class="user"><span id="current-user"></span><button id="logout-button" class="secondary">Odhlásit</button></div>
       </div>

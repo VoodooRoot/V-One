@@ -23,6 +23,11 @@ body {
   backdrop-filter: blur(18px);
 }
 .topbar { box-shadow: 0 1px 22px rgba(124, 170, 220, .07); }
+#header-observed-at { font-size:10px; white-space:nowrap; }
+@media (min-width:561px) and (max-width:760px) {
+  .app-shell .topbar-right .context { flex-wrap:wrap; justify-content:flex-end; max-width:50vw; }
+  #header-observed-at { display:none; }
+}
 .brand-mark, .brand-mark.small {
   border-color: rgba(180, 216, 255, .6);
   color: #c4e2ff;

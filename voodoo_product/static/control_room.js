@@ -18,7 +18,7 @@ $('logout-button').addEventListener('click',async()=>{
   $('app-shell').classList.add('hidden');
   $('current-user').textContent='';
   ++requestContextEpoch;++timelineRefreshEpoch;++verifierRefreshEpoch;
-  clearCasebookContext();clearOperationPassport();clearRunsContext();clearSkillsContext();clearAgentsContext();clearOverviewContext({clearHeader:true});clearRuntimeHealthContext({clearReason:true});clearSettingsContext({resetPreference:true});
+  clearCasebookContext();clearOperationPassport();clearRunsContext();clearSkillsContext();clearAgentsContext();clearHeaderContext();clearOverviewContext();clearRuntimeHealthContext({clearReason:true});clearSettingsContext({resetPreference:true});
   $('canonical-read-result').textContent='';$('canonical-read-result').classList.add('hidden');
   $('canonical-read-feedback').textContent='';$('canonical-read-feedback').classList.add('hidden');
   showAuth();$('auth-error').textContent='';
@@ -41,7 +41,7 @@ function revealActiveNavOnCompactViewport(name){
     current.scrollIntoView({block:'nearest',inline:'center',behavior:'auto'});
   }
 }
-async function loadView(name){const bearer=state.token;if(!bearer)return false;const epoch=++viewEpoch;if(name!=='governance')clearSettingsContext();if(name!=='health')clearRuntimeHealthContext({clearReason:true});if(name!=='overview')clearOverviewContext({clearHeader:true});if(name!=='casebook')clearCasebookContext();if(name!=='skills')clearSkillsContext();if(name!=='agents')clearAgentsContext();if(name!=='runs'){clearOperationPassport();clearRunsContext()}document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));document.querySelectorAll('.nav').forEach(v=>v.classList.toggle('active',v.dataset.view===name));revealActiveNavOnCompactViewport(name);const view=$(`view-${name}`);if(!view){toast(`Neznámý pohled: ${name}`,true);return false}view.classList.add('active');const loaders={ecosystem:loadEcosystemBoard,lifecycle:loadLifecycleBoard,authority:loadAuthorityBoard,lineage:loadLineageBoard,overlays:loadOverlaysBoard,projectmap:loadProjectMap,overview:loadOverview,runs:loadRuns,agents:loadAgents,skills:loadSkills,plans:loadPlans,registry:loadRegistry,evidence:loadTimeline,casebook:loadCasebookTasks,policy:loadPolicy,verifier:loadVerifier,health:loadRuntimeHealth,learning:loadLearning,governance:loadGovernance};try{await loaders[name]()}catch(err){if(epoch===viewEpoch&&bearer===state.token)toast(err.message,true)}return epoch===viewEpoch&&bearer===state.token}
+async function loadView(name){const bearer=state.token;if(!bearer)return false;const epoch=++viewEpoch;clearHeaderContext();if(name!=='governance')clearSettingsContext();if(name!=='health')clearRuntimeHealthContext({clearReason:true});if(name!=='overview')clearOverviewContext();if(name!=='casebook')clearCasebookContext();if(name!=='skills')clearSkillsContext();if(name!=='agents')clearAgentsContext();if(name!=='runs'){clearOperationPassport();clearRunsContext()}document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));document.querySelectorAll('.nav').forEach(v=>v.classList.toggle('active',v.dataset.view===name));revealActiveNavOnCompactViewport(name);const view=$(`view-${name}`);if(!view){toast(`Neznámý pohled: ${name}`,true);return false}view.classList.add('active');const loaders={ecosystem:loadEcosystemBoard,lifecycle:loadLifecycleBoard,authority:loadAuthorityBoard,lineage:loadLineageBoard,overlays:loadOverlaysBoard,projectmap:loadProjectMap,overview:loadOverview,runs:loadRuns,agents:loadAgents,skills:loadSkills,plans:loadPlans,registry:loadRegistry,evidence:loadTimeline,casebook:loadCasebookTasks,policy:loadPolicy,verifier:loadVerifier,health:loadRuntimeHealth,learning:loadLearning,governance:loadGovernance};if(['casebook','projectmap'].includes(name))void controlRoom().catch(()=>null);try{await loaders[name]()}catch(err){if(epoch===viewEpoch&&bearer===state.token)toast(err.message,true)}return epoch===viewEpoch&&bearer===state.token}
 const casebookSessionIdPattern=/^[A-Za-z0-9_-]{5,128}$/;
 let casebookRequestGeneration=0;
 let casebookCorrelationGeneration=0;
@@ -376,7 +376,7 @@ function updateRequestCapabilities(data){
 async function refreshRequestCapabilities(){
   const epoch=++requestContextEpoch;
   try{
-    const data=await api('/control-room',{cache:'no-store'});
+    const data=await controlRoom();
     if(epoch!==requestContextEpoch)throw new Error('Kontext požadavků se změnil. Obnovte kontrolu.');
     updateRequestCapabilities(data);
   }catch(err){
@@ -462,7 +462,98 @@ function syncChangeAdapter(){
 function syncChangeEnvironment(){const workspace=state.workspaces.find(w=>w.id===$('change-workspace').value);$('change-environment').value=workspace?.environment||'';invalidateChangeReview()}
 async function loadWorkspaces(){state.workspaces=await api('/workspaces');$('change-workspace').innerHTML=state.workspaces.map(w=>`<option value="${escapeHtml(w.id)}">${escapeHtml(w.name)} · ${escapeHtml(w.environment)}</option>`).join('');syncChangeEnvironment()}
 function fact(label,value,stateValue=value){return `<div class="fact"><span>${escapeHtml(label)}</span>${status(stateValue)}<strong>${escapeHtml(value)}</strong></div>`}
-async function controlRoom(){return api('/control-room')}
+// Global header observations belong to the authenticated session, not Overview.
+// No polling, action authority, or independent verification is inferred here.
+let headerRefreshEpoch=0;
+let headerExpiryTimer=null;
+let headerObservationWindow=null;
+const HEADER_OBSERVATION_MAX_AGE_MS=60000;
+function setHeaderBadge(id,label,value){
+  const node=$(id);
+  if(!node)return;
+  node.textContent=label+': '+value;
+  node.className='status '+value;
+}
+function clearHeaderContext(){
+  ++headerRefreshEpoch;
+  if(headerExpiryTimer!==null&&typeof clearTimeout==='function')clearTimeout(headerExpiryTimer);
+  headerExpiryTimer=null;headerObservationWindow=null;
+  const env=$('environment-badge'),observed=$('header-observed-at');
+  if(env)env.textContent='Nedostupné';
+  setHeaderBadge('health-badge','API','UNKNOWN');
+  setHeaderBadge('trust-badge','Důvěra','UNKNOWN');
+  if(observed)observed.textContent='Bez čerstvého snímku';
+  for(const id of ['environment-badge','health-badge','trust-badge']){
+    const node=$(id);if(node)node.title='Bez čerstvého autorizovaného snímku.';
+  }
+}
+function projectedTrustState(o){
+  return o?.trust_state==='INCIDENT'||o?.emergency_stop===true||o?.receipt_integrity?.valid===false||o?.audit_integrity?.valid===false?'INCIDENT'
+    :o?.trust_state==='HEALTHY'&&o?.emergency_stop===false&&o?.receipt_integrity?.valid===true&&o?.audit_integrity?.valid===true?'HEALTHY':'UNKNOWN';
+}
+function projectedControlRoomStatus(data){
+  const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+  const o=record(data?.overview)?data.overview:{};
+  const rows=Array.isArray(data?.runtime_health)?data.runtime_health.filter(record):[];
+  const byName=name=>{const matches=rows.filter(row=>row.name===name);return matches.length===1?matches[0].status:undefined};
+  const env=['local','development','staging','test','production'].includes(o.environment)?o.environment.toUpperCase():'Nedostupné';
+  const rawApi=byName('API'),db=byName('Database');
+  // Overview and runtime_health are observed sequentially, not atomically.
+  const conflictingStop=(rawApi==='EMERGENCY_STOP'&&o.emergency_stop===false)
+    ||(rawApi==='HEALTHY'&&o.emergency_stop===true);
+  const apiState=rawApi==='UNAVAILABLE'||db==='UNAVAILABLE'?'UNAVAILABLE'
+    :conflictingStop?'UNKNOWN'
+    :rawApi==='EMERGENCY_STOP'?'EMERGENCY_STOP'
+    :rawApi==='HEALTHY'&&db==='HEALTHY'&&o.emergency_stop===false?'HEALTHY':'UNKNOWN';
+  const trust=projectedTrustState(o);
+  return {env,apiState,trust:conflictingStop&&trust==='HEALTHY'?'UNKNOWN':trust};
+}
+function renderHeaderObservation(data,observedAt){
+  const {env,apiState,trust}=projectedControlRoomStatus(data);
+  const envNode=$('environment-badge'),observed=$('header-observed-at');
+  if(envNode)envNode.textContent=env;
+  setHeaderBadge('health-badge','API',apiState);
+  setHeaderBadge('trust-badge','Důvěra',trust);
+  const timestamp='Snímek '+new Date(observedAt).toLocaleTimeString('cs-CZ');
+  if(observed)observed.textContent=timestamp;
+  for(const id of ['environment-badge','health-badge','trust-badge']){
+    const node=$(id);if(node)node.title=timestamp+' · Control Room · nejde o živý monitoring.';
+  }
+}
+function expireHeaderObservation(){
+  if(!headerObservationWindow)return;
+  const now=Date.now();
+  if(!Number.isFinite(now)||now<headerObservationWindow.started||now>=headerObservationWindow.deadline)
+    clearHeaderContext();
+}
+document.addEventListener?.('visibilitychange',expireHeaderObservation);
+if(typeof window!=='undefined'){
+  window.addEventListener?.('pageshow',expireHeaderObservation);
+  window.addEventListener?.('focus',expireHeaderObservation);
+}
+async function controlRoom(){
+  const bearer=state.token,epoch=viewEpoch,started=Date.now();
+  const stopPendingAtStart=healthStopPending?.bearer===bearer;
+  clearHeaderContext();
+  const generation=headerRefreshEpoch;
+  const current=()=>!!bearer&&bearer===state.token&&epoch===viewEpoch&&generation===headerRefreshEpoch;
+  try{
+    const data=await api('/control-room',{cache:'no-store'});
+    const elapsed=Date.now()-started;
+    if(current()&&!stopPendingAtStart&&healthStopPending?.bearer!==bearer
+      &&Number.isFinite(elapsed)&&elapsed>=0&&elapsed<HEADER_OBSERVATION_MAX_AGE_MS){
+      headerObservationWindow={started,deadline:started+HEADER_OBSERVATION_MAX_AGE_MS};
+      renderHeaderObservation(data,started);
+      headerExpiryTimer=setTimeout(()=>{
+        if(current())clearHeaderContext();
+      },HEADER_OBSERVATION_MAX_AGE_MS-elapsed);
+    }
+    return data;
+  }catch(error){
+    if(current())clearHeaderContext();
+    throw error;
+  }
+}
 function renderTable(target,rows,columns){$(target).innerHTML=rows.length?rows.map(row=>`<tr>${columns.map(column=>`<td>${column.status?status(row[column.key]):escapeHtml(row[column.key]??'—')}</td>`).join('')}</tr>`).join(''):`<tr><td colspan="${columns.length}" class="muted">Žádná data.</td></tr>`}
 function renderArchitectureFlow(flow){const nodes=flow.nodes.map((node,index)=>`<div class="architecture-node">${status(node.status)}<strong>${escapeHtml(node.label)}</strong><span>${escapeHtml(node.source)}</span>${node.note?`<small>${escapeHtml(node.note)}</small>`:''}</div>${index<flow.nodes.length-1?'<span class="graph-link">→</span>':''}`).join('');return `<article class="panel architecture-flow"><div class="panel-heading"><div><h2>${escapeHtml(flow.label)}</h2><p>${escapeHtml(flow.id)}</p></div>${status(flow.status)}</div><div class="architecture-path">${nodes}</div></article>`}
 // A single authenticated view owns Overview rendering. Other Control Room
@@ -471,9 +562,9 @@ let overviewRefreshEpoch=0;
 function overviewRenderer(){
   return typeof window==='undefined'?null:window.voodooLivingCore;
 }
-function clearOverviewContext(options={}){
+function clearOverviewContext(){
   ++overviewRefreshEpoch;
-  overviewRenderer()?.renderUnavailable(options);
+  overviewRenderer()?.renderUnavailable();
 }
 async function loadOverview(){
   const bearer=state.token;
@@ -484,7 +575,7 @@ async function loadOverview(){
     &&generation===overviewRefreshEpoch&&$('view-overview').classList.contains('active');
   overviewRenderer()?.renderUnavailable({loading:true});
   try{
-    const data=await api('/control-room',{cache:'no-store'});
+    const data=await controlRoom();
     if(!current())return;
     const renderer=overviewRenderer();
     if(!renderer)throw new Error('Přehled není dostupný.');
@@ -533,7 +624,7 @@ async function loadRuns(){
   const epoch=viewEpoch;
   const current=()=>bearer===state.token&&epoch===viewEpoch&&generation===runsRefreshEpoch&&$('view-runs').classList.contains('active');
   try{
-    const data=await api('/control-room',{cache:'no-store'});
+    const data=await controlRoom();
     if(!current())return;
     const runs=data?.runs;
     const counts=['queue_depth','active_count','completed_count','failed_count'];
@@ -569,7 +660,7 @@ async function loadPlans(){
   try{
   // Both lists are existing authorized GET APIs; an absent/mismatched row is NOT an execution permission.
   const [data,requests,runtime]=await Promise.all([
-    api('/control-room',{cache:'no-store'}),api('/change-requests',{cache:'no-store'}),api('/operations/status',{cache:'no-store'}).catch(()=>null)
+    controlRoom(),api('/change-requests',{cache:'no-store'}),api('/operations/status',{cache:'no-store'}).catch(()=>null)
   ]);
   if(epoch!==requestContextEpoch)return;
   updateRequestCapabilities(data);
@@ -641,7 +732,7 @@ async function loadAgents(){
   const current=()=>bearer===state.token&&epoch===viewEpoch&&generation===agentsRefreshEpoch
     &&$('view-agents').classList.contains('active');
   try{
-    const data=await api('/control-room',{cache:'no-store'});
+    const data=await controlRoom();
     if(!current())return;
     const value=data?.agent_participation;
     if(!validAgentParticipation(value))throw new Error('Neplatná nebo nedostupná projekce účasti.');
@@ -720,7 +811,7 @@ async function loadSkills(){
   const current=()=>bearer===state.token&&epoch===viewEpoch&&generation===skillsRefreshEpoch
     &&$('view-skills').classList.contains('active');
   try{
-    const data=await api('/control-room',{cache:'no-store'});
+    const data=await controlRoom();
     if(!current())return;
     if(!validSkillsCatalog(data?.skill_catalog))throw new Error('Neplatný nebo nedostupný katalog skills.');
     skillsCatalog=data.skill_catalog;
@@ -737,7 +828,7 @@ $('skills-search')?.addEventListener('input',renderSkillsCatalog);
 $('skills-task-type')?.addEventListener('change',renderSkillsCatalog);
 async function loadRegistry(){const data=await controlRoom();$('registry-summary').innerHTML=[fact('Fail-closed default',String(data.capability_registry.fail_closed_default),data.capability_registry.fail_closed_default?'ENFORCED':'FAIL'),fact('Production effects',data.capability_registry.production_effects_enabled?'ENABLED':'DISABLED',data.capability_registry.production_effects_enabled?'ENABLED':'DISABLED')].join('');$('registry-cards').innerHTML=data.capability_registry.items.map(item=>`<article class="panel"><header class="panel-heading"><strong>${escapeHtml(item.id)}</strong>${status(item.runtime_status)}</header><p>${escapeHtml(item.surface)} · ${escapeHtml(item.effect)}</p><p class="muted">Verification: ${escapeHtml(item.verification)}</p></article>`).join('')}
 let timelineRefreshEpoch=0;
-async function loadTimeline(){const epoch=++timelineRefreshEpoch;$('timeline-list').textContent='Načítám aktuální důkazy…';try{const data=await api('/control-room',{cache:'no-store'});if(epoch!==timelineRefreshEpoch)return;if(!Array.isArray(data?.evidence_timeline))throw new Error('Neúplná projekce důkazů.');const filter=$('timeline-filter').value;
+async function loadTimeline(){const epoch=++timelineRefreshEpoch;$('timeline-list').textContent='Načítám aktuální důkazy…';try{const data=await controlRoom();if(epoch!==timelineRefreshEpoch)return;if(!Array.isArray(data?.evidence_timeline))throw new Error('Neúplná projekce důkazů.');const filter=$('timeline-filter').value;
   const items=data.evidence_timeline.filter(item=>filter==='all'||(filter==='access')===(item.title==='session.issue'));
   $('timeline-list').innerHTML=items.length?items.map(item=>{const canonical=item.source==='OPERATION_PASSPORT';const drilldown=canonical&&item.execution_id?`<button class="secondary compact-button" type="button" data-evidence-passport-execution-id="${escapeHtml(item.execution_id)}">Passport</button>`:'';return `<article class="receipt-card"><header><strong>${escapeHtml(item.kind)} · ${escapeHtml(item.title==='session.issue'?'Vydání přístupové relace':item.title)}</strong>${status(item.status)}</header><p>${escapeHtml(item.detail)}</p><p class="muted">${escapeHtml(item.source||'UNKNOWN_SOURCE')} · ${escapeHtml(item.timestamp && Number.isFinite(Date.parse(item.timestamp)) ? new Date(item.timestamp).toLocaleString('cs-CZ') : 'Čas neuveden')}</p>${drilldown}</article>`}).join(''):'<article class="panel muted">Žádná evidence.</article>'}catch(err){if(epoch!==timelineRefreshEpoch)return;$('timeline-list').textContent='UNKNOWN · aktuální důkazy nejsou dostupné.';throw err}}
 $('timeline-filter').addEventListener('change',()=>loadView('evidence'));
@@ -760,7 +851,7 @@ async function loadVerifier(){
   $('verifier-list').textContent='Načítám aktuální výsledky ověření…';
   $('verifier-rule').textContent='ExecutionReceipt != VerificationResult';
   try{
-    const data=await api('/control-room',{cache:'no-store'});
+    const data=await controlRoom();
     if(epoch!==verifierRefreshEpoch)return;
     const center=data?.verifier_center;
     if(!Array.isArray(center?.recent_checks)||center.separation_rule!=='ExecutionReceipt != VerificationResult')
@@ -980,7 +1071,7 @@ async function loadRuntimeHealth(){
     // Only the authenticated Control Room projection owns presentation.
     // Supplemental reads never manufacture positive health or permission.
     const [primary,live,ops,me]=await Promise.allSettled([
-      api('/control-room',{cache:'no-store'}),api('/health',{cache:'no-store'}),
+      controlRoom(),api('/health',{cache:'no-store'}),
       api('/operations/status',{cache:'no-store'}),api('/me',{cache:'no-store'})
     ]);
     if(!current())return;
@@ -1011,6 +1102,7 @@ async function setStop(active){
   const epoch=viewEpoch;
   const pending={bearer};
   healthStopPending=pending;
+  clearHeaderContext();
   clearRuntimeHealthContext({loading:true});
   const generation=healthRefreshEpoch;
   $('health-action-feedback').textContent='Odesílám jediný požadavek. Čekám na potvrzení serveru.';
@@ -1095,7 +1187,7 @@ async function loadGovernance(){
   const current=()=>bearer===state.token&&epoch===viewEpoch&&generation===settingsRefreshEpoch&&settingsViewActive();
   try{
     const [primary,identity,operations]=await Promise.allSettled([
-      api('/control-room',{cache:'no-store'}),api('/me',{cache:'no-store'}),
+      controlRoom(),api('/me',{cache:'no-store'}),
       api('/operations/status',{cache:'no-store'})
     ]);
     if(!current())return;
@@ -1169,7 +1261,7 @@ $('settings-reduced-motion').addEventListener('change',()=>{
   if(!state.token||!settingsViewActive()){applySettingsMotion(settingsReducedMotion);return}
   applySettingsMotion($('settings-reduced-motion').checked===true);
 });
-async function loadCommand(){const data=await api('/command-center');$('environment-badge').textContent=data.environment.toUpperCase();$('health-badge').textContent=data.trust_state;$('health-badge').className=`status ${data.trust_state}`;const kpis=[['Trust state',data.trust_state],['Active executions',data.executions.RUNNING||0],['Pending approvals',data.pending_approvals],['Production effects',data.production_effects_enabled?'ENABLED':'DISABLED']];$('command-kpis').innerHTML=kpis.map(x=>`<div class="kpi"><span>${escapeHtml(x[0])}</span><strong>${escapeHtml(x[1])}</strong></div>`).join('');$('risk-overview').innerHTML=['R0','R1','R2','R3','R4'].map(r=>`<p><strong>${r}</strong> · ${escapeHtml(data.risk[r]||0)}</p>`).join('');$('integrity-overview').innerHTML=`<p>Receipts: ${status(data.receipt_integrity.valid?'PASS':'FAIL')}</p><p>Audit: ${status(data.audit_integrity.valid?'PASS':'FAIL')}</p><p>Emergency stop: ${status(data.emergency_stop?'ACTIVE':'INACTIVE')}</p>`;const evidenceState=data.receipt_integrity.valid&&data.audit_integrity.valid?'PASS':'FAIL';const policyFacts=[fact('Environment',String(data.environment||'UNKNOWN').toUpperCase(),String(data.environment||'UNKNOWN').toUpperCase()),fact('Production effects',data.production_effects_enabled?'ENABLED':'DISABLED',data.production_effects_enabled?'ENABLED':'DISABLED'),fact('Emergency stop',data.emergency_stop?'ACTIVE':'INACTIVE',data.emergency_stop?'ACTIVE':'INACTIVE'),fact('Evidence integrity',evidenceState,evidenceState),fact('Approval policy metadata','NOT EXPOSED','UNKNOWN'),fact('Execution-plane isolation','NOT EXPOSED','UNKNOWN')];$('policy-overview').innerHTML=policyFacts.join('');$('policy-summary-status').textContent=data.trust_state;$('policy-summary-status').className=`status ${data.trust_state}`}
+async function loadCommand(){const data=await api('/command-center');const kpis=[['Trust state',data.trust_state],['Active executions',data.executions.RUNNING||0],['Pending approvals',data.pending_approvals],['Production effects',data.production_effects_enabled?'ENABLED':'DISABLED']];$('command-kpis').innerHTML=kpis.map(x=>`<div class="kpi"><span>${escapeHtml(x[0])}</span><strong>${escapeHtml(x[1])}</strong></div>`).join('');$('risk-overview').innerHTML=['R0','R1','R2','R3','R4'].map(r=>`<p><strong>${r}</strong> · ${escapeHtml(data.risk[r]||0)}</p>`).join('');$('integrity-overview').innerHTML=`<p>Receipts: ${status(data.receipt_integrity.valid?'PASS':'FAIL')}</p><p>Audit: ${status(data.audit_integrity.valid?'PASS':'FAIL')}</p><p>Emergency stop: ${status(data.emergency_stop?'ACTIVE':'INACTIVE')}</p>`;const evidenceState=data.receipt_integrity.valid&&data.audit_integrity.valid?'PASS':'FAIL';const policyFacts=[fact('Environment',String(data.environment||'UNKNOWN').toUpperCase(),String(data.environment||'UNKNOWN').toUpperCase()),fact('Production effects',data.production_effects_enabled?'ENABLED':'DISABLED',data.production_effects_enabled?'ENABLED':'DISABLED'),fact('Emergency stop',data.emergency_stop?'ACTIVE':'INACTIVE',data.emergency_stop?'ACTIVE':'INACTIVE'),fact('Evidence integrity',evidenceState,evidenceState),fact('Approval policy metadata','NOT EXPOSED','UNKNOWN'),fact('Execution-plane isolation','NOT EXPOSED','UNKNOWN')];$('policy-overview').innerHTML=policyFacts.join('');$('policy-summary-status').textContent=data.trust_state;$('policy-summary-status').className=`status ${data.trust_state}`}
 $('new-change-button').addEventListener('click',()=>{$('change-form-panel').classList.remove('hidden');invalidateChangeReview()})
 $('cancel-change-button').addEventListener('click',()=>{$('change-form-panel').classList.add('hidden');invalidateChangeReview()})
 $('change-workspace').addEventListener('change',syncChangeEnvironment)
